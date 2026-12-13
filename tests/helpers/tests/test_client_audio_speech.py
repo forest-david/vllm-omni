@@ -1,10 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM-Omni project
-"""Distinct concurrent speech requests retain their expected transcripts."""
+"""Speech client request and streaming response tests."""
 
+import json
 import threading
+import time
 from types import SimpleNamespace
 
+import httpx
 import pytest
 
 from tests.helpers import assertions
@@ -51,3 +54,49 @@ def test_speech_request_list_rejects_ambiguous_batches(configs, request_num, mes
     client = object.__new__(OnlineOmniClient)
     with pytest.raises(ValueError, match=message):
         client.send_audio_speech_request(configs, request_num=request_num)
+
+
+_DELTA = {"type": "speech.audio.delta", "response_format": "pcm", "audio": "AQI="}
+_ERROR = {"type": "speech.audio.error", "error": {"message": "synthesis failed", "code": 500}}
+_DONE = {"type": "speech.audio.done"}
+
+
+@pytest.mark.parametrize(
+    ("events", "error"),
+    [
+        ([_DELTA, _DELTA, _DONE], None),
+        ([_ERROR], "synthesis failed"),
+        ([_DELTA, _ERROR], "synthesis failed"),
+        ([_DELTA, _ERROR, _DONE], "synthesis failed"),
+        ([_DELTA], "speech.audio.done"),
+        ([_DONE], "no audio"),
+    ],
+)
+def test_speech_sse_completion(events, error):
+    client = object.__new__(OnlineOmniClient)
+    body = "".join(f"event: {event['type']}\ndata: {json.dumps(event)}\n\n" for event in events)
+    response = httpx.Response(200, headers={"content-type": "text/event-stream; charset=utf-8"}, text=body)
+    result = client._process_stream_audio_speech_response(
+        response, response_format="pcm", wall_start=time.perf_counter()
+    )
+
+    if error is None:
+        assert result.success
+        assert result.audio_format == "audio/pcm"
+        assert result.audio_bytes == b"\x01\x02" * 2
+    else:
+        assert not result.success
+        assert not result.audio_bytes
+        with pytest.raises(AssertionError, match=error):
+            assertions.assert_audio_speech_response(result, {"response_format": "pcm"}, "core_model")
+
+
+def test_speech_stream_rejects_wrong_content_type():
+    client = object.__new__(OnlineOmniClient)
+    response = httpx.Response(200, headers={"content-type": "audio/pcm"}, content=b"\x01\x02")
+    result = client._process_stream_audio_speech_response(
+        response, response_format="wav", wall_start=time.perf_counter()
+    )
+    assert result.success
+    with pytest.raises(AssertionError, match="audio/pcm"):
+        assertions.assert_audio_speech_response(result, {"response_format": "wav"}, "core_model")

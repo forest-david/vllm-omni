@@ -120,6 +120,7 @@ class OmniResponse:
     cached_tokens: int | None = None
     multimodal_tokens: dict[str, int] | None = None
     logprobs: list | None = None
+    error_message: str | None = None
 
 
 @dataclass
@@ -1439,8 +1440,35 @@ class OnlineOmniClient:
             # Aggregate all audio bytes from the streaming response.
             data = bytearray()
 
-            # Preferred OpenAI helper.
-            if hasattr(response, "iter_bytes") and callable(getattr(response, "iter_bytes")):
+            headers = getattr(response, "headers", None)
+            if headers is None:
+                headers = getattr(getattr(response, "response", None), "headers", {})
+            content_type = headers.get("content-type", "")
+            result.audio_format = content_type
+            if content_type.partition(";")[0].strip().lower() == "text/event-stream":
+                done = False
+                for line in response.iter_lines():
+                    if not line.startswith("data:"):
+                        continue
+                    event = json.loads(line.removeprefix("data:"))
+                    if event["type"] == "speech.audio.error":
+                        raise ValueError(event["error"]["message"])
+                    if done:
+                        raise ValueError("Unexpected event after speech.audio.done")
+                    if event["type"] == "speech.audio.done":
+                        done = True
+                        continue
+                    if event["type"] != "speech.audio.delta":
+                        raise ValueError(f"Unexpected speech event: {event['type']}")
+                    if response_format and event["response_format"] != response_format:
+                        raise ValueError(f"Expected {response_format}, got {event['response_format']}")
+                    result.audio_format = f"audio/{event['response_format']}"
+                    data.extend(base64.b64decode(event["audio"], validate=True))
+                if not done:
+                    raise ValueError("Missing speech.audio.done")
+                if not data:
+                    raise ValueError("Speech stream returned no audio")
+            elif callable(getattr(response, "iter_bytes", None)):
                 for chunk in response.iter_bytes():
                     if chunk:
                         data.extend(chunk)
@@ -1472,13 +1500,9 @@ class OnlineOmniClient:
             result.audio_bytes = raw_bytes
             result.e2e_latency = time.perf_counter() - wall_start
             result.success = True
-            result.audio_format = getattr(response, "response", None)
-            if result.audio_format is not None:
-                result.audio_format = result.audio_format.headers.get("content-type", "")
 
         except Exception as e:
-            msg = f"Audio speech stream processing error: {str(e)}"
-            print(f"Error: {msg}")
+            result.error_message = f"Audio speech stream processing error: {e}"
 
         return result
 

@@ -1139,7 +1139,7 @@ def assert_audio_speech_response(response: Any, request_config: dict[str, Any], 
     :meth:`~tests.helpers.client.OnlineOmniClient.send_audio_speech_http_request`
     with :func:`assert_http_error`.
     """
-    assert response.success, "The request failed."
+    assert response.success, getattr(response, "error_message", None) or "The request failed."
 
     if request_config.get("word_timestamps"):
         timestamps = response.word_timestamps
@@ -1168,7 +1168,7 @@ def assert_audio_speech_response(response: Any, request_config: dict[str, Any], 
                 f"Expected audio/pcm content-type, got {response.audio_format!r}"
             )
     elif req_fmt == "wav" and response.audio_format:
-        assert req_fmt in response.audio_format
+        assert req_fmt in response.audio_format, f"Expected audio/wav content-type, got {response.audio_format!r}"
 
     expected_sample_rate = request_config.get("sample_rate")
     if expected_sample_rate is not None and req_fmt == "wav" and response.audio_bytes:
