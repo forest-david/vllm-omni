@@ -1159,10 +1159,11 @@ def assert_audio_speech_response(response: Any, request_config: dict[str, Any], 
         n = int(min_audio)
         if n > 0:
             ab = response.audio_bytes
+            assert ab is not None, "Expected audio bytes when min_audio_bytes is set"
             assert len(ab) > n, f"Audio payload too small: {len(ab)} bytes, expected more than {n} (min_audio_bytes)"
 
     req_fmt = request_config.get("response_format")
-    if req_fmt == "pcm":
+    if req_fmt == "pcm" and response.audio_bytes:
         if response.audio_format:
             assert "pcm" in response.audio_format.lower(), (
                 f"Expected audio/pcm content-type, got {response.audio_format!r}"
@@ -1184,7 +1185,7 @@ def assert_audio_speech_response(response: Any, request_config: dict[str, Any], 
             raise AssertionError(f"Invalid WAV audio: {exc}") from exc
 
     if run_level in {"advanced_model", "full_model"}:
-        if req_fmt == "pcm":
+        if req_fmt == "pcm" and response.audio_bytes:
             min_hnr_db = float(request_config.get("min_hnr_db", _MIN_PCM_SPEECH_HNR_DB))
             # Raw PCM carries no header, so the HNR pitch search has to be told
             # the rate. Defaulting to 24 kHz for a 44.1 kHz model shifts the

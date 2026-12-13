@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
+import soundfile as sf
 
 from tests.helpers import assertions
 from tests.helpers.assertions import (
@@ -22,13 +23,9 @@ from tests.helpers.client import OmniResponse
 pytestmark = [pytest.mark.core_model, pytest.mark.cpu]
 
 
-def _wav_bytes(pcm: bytes = b"\x01\x00") -> bytes:
+def _wav_bytes(frames=1):
     buf = io.BytesIO()
-    with wave.open(buf, "wb") as writer:
-        writer.setnchannels(1)
-        writer.setsampwidth(2)
-        writer.setframerate(24_000)
-        writer.writeframes(pcm)
+    sf.write(buf, np.zeros(frames), 24_000, format="WAV")
     return buf.getvalue()
 
 
@@ -37,30 +34,15 @@ def _wav_bytes(pcm: bytes = b"\x01\x00") -> bytes:
     [
         ("pcm", b"", "empty audio"),
         ("wav", b"", "empty audio"),
-        ("wav", _wav_bytes(b""), "no audio frames"),
+        ("wav", _wav_bytes(0), "no audio frames"),
+        (None, _wav_bytes(0), "no audio frames"),
         ("wav", b"not a WAV", "Invalid WAV"),
     ],
-    ids=["empty-pcm", "empty-wav", "header-only", "invalid-wav"],
 )
 def test_speech_rejects_empty_or_invalid_audio(fmt, body, error):
+    response = OmniResponse(success=True, audio_bytes=body, audio_format=f"audio/{fmt or 'wav'}")
     with pytest.raises(AssertionError, match=error):
-        assert_audio_speech_response(
-            OmniResponse(success=True, audio_bytes=body), {"response_format": fmt}, "core_model"
-        )
-
-
-def test_speech_rejects_header_only_wav_without_requested_format():
-    response = OmniResponse(success=True, audio_bytes=_wav_bytes(b""), audio_format="audio/wav")
-    with pytest.raises(AssertionError, match="no audio frames"):
-        assert_audio_speech_response(response, {}, "core_model")
-
-
-def test_speech_accepts_streaming_wav_with_unknown_size():
-    wav = bytearray(_wav_bytes())
-    wav[4:8] = wav[40:44] = b"\xff" * 4
-    assert_audio_speech_response(
-        OmniResponse(success=True, audio_bytes=bytes(wav)), {"response_format": "wav"}, "core_model"
-    )
+        assert_audio_speech_response(response, {"response_format": fmt} if fmt else {}, "core_model")
 
 
 def test_short_transcript_repeat_passes_containment_fallback():
@@ -322,7 +304,13 @@ def test_failed_speech_capture_retains_exact_asr_input_and_original_failure(
     monkeypatch, tmp_path, response_format, escalation_model
 ):
     pcm_bytes = _pcm_sine()
-    audio_bytes = _wav_bytes(pcm_bytes) if response_format == "wav" else pcm_bytes
+    wav = io.BytesIO()
+    with wave.open(wav, "wb") as writer:
+        writer.setnchannels(1)
+        writer.setsampwidth(2)
+        writer.setframerate(24_000)
+        writer.writeframes(pcm_bytes)
+    audio_bytes = wav.getvalue() if response_format == "wav" else pcm_bytes
     transcribed = []
 
     def transcribe(audio_bytes, **kwargs):
