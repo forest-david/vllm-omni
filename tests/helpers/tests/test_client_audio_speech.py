@@ -16,9 +16,15 @@ pytestmark = [pytest.mark.core_model, pytest.mark.cpu]
 def test_distinct_concurrent_speech_requests_validate_corresponding_transcripts(monkeypatch):
     barrier = threading.Barrier(2, timeout=5)
 
+    texts = ["The train leaves tomorrow morning.", "Please put the notebook on the table."]
+    clips = {
+        text: assertions._speech_audio_for_transcription(bytes([i, 0]), {"response_format": "pcm"})
+        for i, text in enumerate(texts, start=1)
+    }
+
     def create(**kwargs):
         barrier.wait()
-        return kwargs["input"].encode()
+        return clips[kwargs["input"]]
 
     client = object.__new__(OnlineOmniClient)
     client.client = SimpleNamespace(audio=SimpleNamespace(speech=SimpleNamespace(create=create)))
@@ -29,15 +35,15 @@ def test_distinct_concurrent_speech_requests_validate_corresponding_transcripts(
         "_process_non_stream_audio_speech_response",
         lambda response, **kwargs: OmniResponse(success=True, audio_bytes=response, audio_format="audio/wav"),
     )
-    monkeypatch.setattr(assertions, "convert_audio_bytes_to_text", lambda audio, **kwargs: audio.decode())
-    texts = ["The train leaves tomorrow morning.", "Please put the notebook on the table."]
+    transcripts = {clip: text for text, clip in clips.items()}
+    monkeypatch.setattr(assertions, "convert_audio_bytes_to_text", lambda audio, **kwargs: transcripts[audio])
     responses = client.send_audio_speech_request(
         [
             {"model": "test-model", "input": text, "response_format": "wav", "transcript_expected_text": text}
             for text in texts
         ]
     )
-    assert [response.audio_bytes for response in responses] == [text.encode() for text in texts]
+    assert [response.audio_bytes for response in responses] == list(clips.values())
 
 
 @pytest.mark.parametrize(

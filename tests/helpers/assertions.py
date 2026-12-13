@@ -1140,6 +1140,7 @@ def assert_audio_speech_response(response: Any, request_config: dict[str, Any], 
     with :func:`assert_http_error`.
     """
     assert response.success, "The request failed."
+    assert response.audio_bytes, "Expected non-empty audio bytes"
 
     if request_config.get("word_timestamps"):
         timestamps = response.word_timestamps
@@ -1158,11 +1159,10 @@ def assert_audio_speech_response(response: Any, request_config: dict[str, Any], 
         n = int(min_audio)
         if n > 0:
             ab = response.audio_bytes
-            assert ab is not None, "Expected audio bytes when min_audio_bytes is set"
             assert len(ab) > n, f"Audio payload too small: {len(ab)} bytes, expected more than {n} (min_audio_bytes)"
 
     req_fmt = request_config.get("response_format")
-    if req_fmt == "pcm" and response.audio_bytes:
+    if req_fmt == "pcm":
         if response.audio_format:
             assert "pcm" in response.audio_format.lower(), (
                 f"Expected audio/pcm content-type, got {response.audio_format!r}"
@@ -1171,14 +1171,20 @@ def assert_audio_speech_response(response: Any, request_config: dict[str, Any], 
         assert req_fmt in response.audio_format
 
     expected_sample_rate = request_config.get("sample_rate")
-    if expected_sample_rate is not None and req_fmt == "wav" and response.audio_bytes:
-        info = sf.info(io.BytesIO(response.audio_bytes))
-        assert info.samplerate == int(expected_sample_rate), (
-            f"Expected sample_rate={expected_sample_rate}, got {info.samplerate}"
-        )
+    if req_fmt == "wav" or (not req_fmt and getattr(response, "audio_format", None) == "audio/wav"):
+        try:
+            with sf.SoundFile(io.BytesIO(response.audio_bytes)) as wav:
+                assert wav.format in {"WAV", "WAVEX", "RF64"}, f"Expected WAV audio, got {wav.format}"
+                assert len(wav.read(1)), "WAV contains no audio frames"
+                if expected_sample_rate is not None:
+                    assert wav.samplerate == int(expected_sample_rate), (
+                        f"Expected sample_rate={expected_sample_rate}, got {wav.samplerate}"
+                    )
+        except sf.LibsndfileError as exc:
+            raise AssertionError(f"Invalid WAV audio: {exc}") from exc
 
     if run_level in {"advanced_model", "full_model"}:
-        if req_fmt == "pcm" and response.audio_bytes:
+        if req_fmt == "pcm":
             min_hnr_db = float(request_config.get("min_hnr_db", _MIN_PCM_SPEECH_HNR_DB))
             # Raw PCM carries no header, so the HNR pitch search has to be told
             # the rate. Defaulting to 24 kHz for a 44.1 kHz model shifts the

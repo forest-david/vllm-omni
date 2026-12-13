@@ -22,6 +22,47 @@ from tests.helpers.client import OmniResponse
 pytestmark = [pytest.mark.core_model, pytest.mark.cpu]
 
 
+def _wav_bytes(pcm: bytes = b"\x01\x00") -> bytes:
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as writer:
+        writer.setnchannels(1)
+        writer.setsampwidth(2)
+        writer.setframerate(24_000)
+        writer.writeframes(pcm)
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize(
+    ("fmt", "body", "error"),
+    [
+        ("pcm", b"", "empty audio"),
+        ("wav", b"", "empty audio"),
+        ("wav", _wav_bytes(b""), "no audio frames"),
+        ("wav", b"not a WAV", "Invalid WAV"),
+    ],
+    ids=["empty-pcm", "empty-wav", "header-only", "invalid-wav"],
+)
+def test_speech_rejects_empty_or_invalid_audio(fmt, body, error):
+    with pytest.raises(AssertionError, match=error):
+        assert_audio_speech_response(
+            OmniResponse(success=True, audio_bytes=body), {"response_format": fmt}, "core_model"
+        )
+
+
+def test_speech_rejects_header_only_wav_without_requested_format():
+    response = OmniResponse(success=True, audio_bytes=_wav_bytes(b""), audio_format="audio/wav")
+    with pytest.raises(AssertionError, match="no audio frames"):
+        assert_audio_speech_response(response, {}, "core_model")
+
+
+def test_speech_accepts_streaming_wav_with_unknown_size():
+    wav = bytearray(_wav_bytes())
+    wav[4:8] = wav[40:44] = b"\xff" * 4
+    assert_audio_speech_response(
+        OmniResponse(success=True, audio_bytes=bytes(wav)), {"response_format": "wav"}, "core_model"
+    )
+
+
 def test_short_transcript_repeat_passes_containment_fallback():
     _assert_transcript_matches(
         " How... how are you?",
@@ -142,7 +183,7 @@ def test_speech_transcript_expected_text(monkeypatch, request_config, expected_t
         captured["expected_text"] = expected_text
 
     monkeypatch.setattr(assertions, "_assert_transcript_matches", capture_match)
-    response = SimpleNamespace(success=True, audio_bytes=b"fake-wav", audio_format="audio/wav")
+    response = SimpleNamespace(success=True, audio_bytes=_wav_bytes(), audio_format="audio/wav")
     request_config["response_format"] = "wav"
 
     assert_audio_speech_response(
@@ -281,13 +322,7 @@ def test_failed_speech_capture_retains_exact_asr_input_and_original_failure(
     monkeypatch, tmp_path, response_format, escalation_model
 ):
     pcm_bytes = _pcm_sine()
-    wav = io.BytesIO()
-    with wave.open(wav, "wb") as writer:
-        writer.setnchannels(1)
-        writer.setsampwidth(2)
-        writer.setframerate(24_000)
-        writer.writeframes(pcm_bytes)
-    audio_bytes = wav.getvalue() if response_format == "wav" else pcm_bytes
+    audio_bytes = _wav_bytes(pcm_bytes) if response_format == "wav" else pcm_bytes
     transcribed = []
 
     def transcribe(audio_bytes, **kwargs):
@@ -333,7 +368,7 @@ def test_speech_capture_is_opt_in_and_does_not_write_successes(monkeypatch, tmp_
     )
     with pytest.raises(AssertionError, match="Transcript doesn't match input") if content_failure else nullcontext():
         assert_audio_speech_response(
-            OmniResponse(success=True, audio_bytes=b"audio", audio_format="audio/wav"),
+            OmniResponse(success=True, audio_bytes=_wav_bytes(), audio_format="audio/wav"),
             {"input": expected, "response_format": "wav"},
             "full_model",
         )
@@ -348,7 +383,7 @@ def test_speech_capture_io_failure_does_not_mask_content_failure(monkeypatch, tm
     monkeypatch.setattr(assertions, "convert_audio_bytes_to_text", lambda *_args, **_kwargs: "this is unrelated speech")
     with pytest.raises(AssertionError, match="Transcript doesn't match input"):
         assert_audio_speech_response(
-            OmniResponse(success=True, audio_bytes=b"audio", audio_format="audio/wav"),
+            OmniResponse(success=True, audio_bytes=_wav_bytes(), audio_format="audio/wav"),
             {"input": "please read this requested sentence accurately", "response_format": "wav"},
             "full_model",
         )
