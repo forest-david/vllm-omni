@@ -128,14 +128,14 @@ def run_tts_generation(args) -> None:
     if response.status_code != 200:
         print(f"Error: {response.status_code}")
         print(response.text)
-        return
+        raise SystemExit(1)
 
     # Check for JSON error response (only if content is valid UTF-8 text)
     try:
         text = response.content.decode("utf-8")
         if text.startswith('{"error"'):
             print(f"Error: {text}")
-            return
+            raise SystemExit(1)
     except UnicodeDecodeError:
         pass  # Binary audio data, not an error
 
